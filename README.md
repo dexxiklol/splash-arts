@@ -4,7 +4,7 @@ The splash arts of Dead by Daylight, named after their chapters.
 
 **To add one:**
 
-1. Put the picture into [`images`](images), as a PNG.
+1. Put the picture into [`images`](images), as a PNG. The game shows it with 800 × 450 pixels, so it doesn't need more.
 2. Write its chapter into [`images/chapters.yml`](images/chapters.yml), which starts with the newest one.
 
 Within a minute, GitHub makes [`previews.zip`](previews.zip) anew. It has a small copy of each picture, so showing them all
