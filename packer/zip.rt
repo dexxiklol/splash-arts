@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Writing ZIP files. Nothing gets packed, as pictures don't get smaller that way.
+
+#[derive(Default)]
+pub struct Zip {
+    files: Vec<u8>,
+    directory: Vec<u8>,
+    count: u16,
+}
+
+impl Zip {
+    pub fn add(&mut self, name: &str, bytes: &[u8]) {
+        let (start, size) = (self.files.len() as u32, (bytes.len() as u32).to_le_bytes());
+        // It's always from the first day that there is, 1 January 1980. So the same pictures make the same file.
+        let mut about = [[20, 0], [0, 0], [0, 0], [0, 0], [0x21, 0]].concat();
+        for part in [crc32(bytes).to_le_bytes(), size, size, [name.len() as u8, (name.len() >> 8) as u8, 0, 0]] {
+            about.extend_from_slice(&part);
+        }
+        for part in [b"PK\x03\x04", &about[..], name.as_bytes(), bytes] {
+            self.files.extend_from_slice(part);
+        }
+        for part in [b"PK\x01\x02\x14\0", &about[..], &[0; 10], &start.to_le_bytes(), name.as_bytes()] {
+            self.directory.extend_from_slice(part);
+        }
+        self.count += 1;
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        let (count, size) = (self.count.to_le_bytes(), self.directory.len() as u32);
+        let end = [b"PK\x05\x06\0\0\0\0", &count[..], &count, &size.to_le_bytes(), &(self.files.len() as u32).to_le_bytes(), &[0, 0]];
+        [self.files, self.directory, end.concat()].concat()
+    }
+}
+
+/// The sum that ZIP and PNG files have of their parts.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let table: [u32; 256] = std::array::from_fn(|i| (0..8).fold(i as u32, |it, _| it >> 1 ^ if it & 1 == 1 { 0xedb88320 } else { 0 }));
+    !bytes.iter().fold(!0, |sum, byte| table[((sum ^ *byte as u32) & 255) as usize] ^ sum >> 8)
+}

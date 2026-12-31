@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Unpacking DEFLATE data (RFC 1951).
+
+struct Bits<'a> {
+    bytes: &'a [u8],
+    /// How many bits have been read.
+    at: usize,
+}
+
+impl Bits<'_> {
+    /// The next 16 bits, the first one lowest. After the end there are only zeros.
+    fn next(&self) -> usize {
+        let byte = |i: usize| self.bytes.get(self.at / 8 + i).copied().unwrap_or(0) as usize;
+        (byte(0) | byte(1) << 8 | byte(2) << 16) >> (self.at % 8) & 0xffff
+    }
+
+    fn take(&mut self, count: usize) -> usize {
+        let value = self.next() & ((1 << count) - 1);
+        self.at += count;
+        value
+    }
+
+    fn symbol(&mut self, codes: &Codes) -> Option<usize> {
+        let (symbol, length) = codes[self.next() & 0x7fff];
+        self.at += length as usize;
+        (length > 0).then_some(symbol as usize)
+    }
+}
+
+/// For whatever the next 15 bits are: the symbol whose code they start with and how long that is, or 0 if there is none.
+type Codes = Vec<(u16, u8)>;
+
+/// The codes for symbols, by the length that each has.
+fn codes(lengths: &[u8]) -> Codes {
+    let (mut all, mut code) = (vec![(0, 0); 1 << 15], 0u32);
+    for length in 1..=15u8 {
+        for symbol in (0..lengths.len()).filter(|it| lengths[*it] == length) {
+            // A code comes with its first bit lowest.
+            let first = code.reverse_bits() >> (32 - length as u32);
+            for bits in (first as usize..1 << 15).step_by(1 << length) {
+                all[bits] = (symbol as u16, length);
+            }
+            code += 1;
+        }
+        code <<= 1;
+    }
+    all
+}
+
+/// The two codes of a block, for bytes and lengths, and for distances.
+fn read_codes(bits: &mut Bits) -> Option<(Codes, Codes)> {
+    let (count, distances, few) = (bits.take(5) + 257, bits.take(5) + 1, bits.take(4) + 4);
+    let mut lengths = [0u8; 19];
+    for symbol in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15].into_iter().take(few) {
+        lengths[symbol] = bits.take(3) as u8;
+    }
+    let short = codes(&lengths);
+    let mut all: Vec<u8> = Vec::new();
+    while all.len() < count + distances {
+        let (length, times) = match bits.symbol(&short)? {
+            16 => (*all.last()?, 3 + bits.take(2)),
+            17 => (0, 3 + bits.take(3)),
+            18 => (0, 11 + bits.take(7)),
+            length => (length as u8, 1),
+        };
+        all.resize(all.len() + times, length);
+    }
+    Some((codes(&all[..count]), codes(&all[count..])))
+}
+
+/// `None` if the data is damaged.
+pub fn unpack(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (mut bits, mut out) = (Bits { bytes, at: 0 }, Vec::new());
+    loop {
+        let is_last = bits.take(1) == 1;
+        let (symbols, distances) = match bits.take(2) {
+            0 => {
+                bits.at = bits.at.next_multiple_of(8);
+                let length = bits.take(16);
+                bits.at += 16;
+                let start = bits.at / 8;
+                out.extend_from_slice(bytes.get(start..start + length)?);
+                bits.at += length * 8;
+                if is_last {
+                    return Some(out);
+                }
+                continue;
+            }
+            1 => {
+                let mut lengths = [8u8; 288];
+                lengths[144..256].fill(9);
+                lengths[256..280].fill(7);
+                (codes(&lengths), codes(&[5; 30]))
+            }
+            2 => read_codes(&mut bits)?,
+            _ => return None,
+        };
+        loop {
+            let symbol = bits.symbol(&symbols)?;
+            if symbol < 256 {
+                out.push(symbol as u8);
+                continue;
+            }
+            if symbol == 256 {
+                break;
+            }
+            // From some on, four lengths and two distances each have one more bit.
+            let length = match symbol - 257 {
+                it @ 0..8 => 3 + it,
+                28 => 258,
+                it => 3 + ((4 + it % 4) << (it / 4 - 1)) + bits.take(it / 4 - 1),
+            };
+            let distance = match bits.symbol(&distances)? {
+                it @ 0..4 => 1 + it,
+                it => 1 + ((2 + it % 2) << (it / 2 - 1)) + bits.take(it / 2 - 1),
+            };
+            // The bytes may still be written by the copy itself, if it repeats something short.
+            let start = out.len().checked_sub(distance)?;
+            for at in start..start + length {
+                out.push(out[at]);
+            }
+        }
+        if bits.at > bytes.len() * 8 {
+            return None;
+        }
+        if is_last {
+            return Some(out);
+        }
+    }
+}

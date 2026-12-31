@@ -1,0 +1,2 @@
+# GitHub does not know Rattle yet. The dialect in these files is nearly Rust.
+*.rt linguist-language=Rust

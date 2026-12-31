@@ -133,5 +133,7 @@
   images: [spark-of-madness]
 - name: Of Flesh and Mud
   images: [of-flesh-and-mud]
+- name: Halloween
+  images: [halloween]
 - name: The Last Breath
   images: [the-last-breath]

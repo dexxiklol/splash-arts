@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pictures in memory, and making them smaller.
+
+use std::simd::prelude::*;
+
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    /// Red, green and blue from 0 to 255, and nothing.
+    pub pixels: Vec<f32x4>,
+}
+
+impl Picture {
+    /// The largest part of the picture's middle that has the shape `width` by `height`, at that size.
+    pub fn cropped(&self, width: usize, height: usize) -> Picture {
+        let scale = (self.width as f32 / width as f32).min(self.height as f32 / height as f32);
+        let mut small = self.turned(width, scale).turned(height, scale);
+        for pixel in &mut small.pixels {
+            *pixel = pixel.simd_max(f32x4::splat(0.0)).simd_min(f32x4::splat(255.0));
+        }
+        small
+    }
+
+    /// Makes `width` pixels out of each row's middle, one out of `scale` old ones, and turns the rows into columns. So doing
+    /// it twice does both sides. A new pixel is a weighted mean of the old ones around its place, by a Lanczos filter.
+    fn turned(&self, width: usize, scale: f32) -> Picture {
+        let start = (self.width as f32 - width as f32 * scale) / 2.0;
+        let (wide, mut pixels) = (scale.max(1.0), Vec::with_capacity(width * self.height));
+        for x in 0..width {
+            let center = start + (x as f32 + 0.5) * scale;
+            let from = (center - 3.0 * wide).max(0.0) as usize;
+            let to = ((center + 3.0 * wide).ceil() as usize).min(self.width);
+            let weights: Vec<f32> = (from..to).map(|it| lanczos((it as f32 + 0.5 - center) / wide)).collect();
+            let all: f32 = weights.iter().sum();
+            for row in self.pixels.chunks_exact(self.width) {
+                let mut sum = f32x4::splat(0.0);
+                for (pixel, weight) in row[from..to].iter().zip(&weights) {
+                    sum += *pixel * f32x4::splat(*weight / all);
+                }
+                pixels.push(sum);
+            }
+        }
+        Picture { width: self.height, height: width, pixels }
+    }
+}
+
+fn lanczos(x: f32) -> f32 {
+    let x = x * std::f32::consts::PI;
+    match x.abs() {
+        it if it < 0.0001 => 1.0,
+        it if it >= 3.0 * std::f32::consts::PI => 0.0,
+        _ => 3.0 * x.sin() * (x / 3.0).sin() / (x * x),
+    }
+}

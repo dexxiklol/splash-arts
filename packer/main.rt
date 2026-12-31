@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Makes previews.zip: a small copy of each picture in images/, and list.json with their chapters, the newest first. With
+//! it, one small download is enough to show them all.
+
+#![dialect(Rust)]
+
+mod inflate;
+mod jpeg;
+mod picture;
+mod png;
+mod sha256;
+mod zip;
+
+use std::fs;
+use zip::Zip;
+
+/// The size of a small copy.
+const WIDTH: usize = 480;
+const HEIGHT: usize = 270;
+
+/// The pictures and their chapters, the newest first. The file is a list like this, with nothing else that YAML can do:
+/// ```yaml
+/// - name: "All-Kill: Comeback"
+///   images: [all-kill-comeback]
+/// - name: Commitment
+///   images:
+///     - commitment
+///     - commitment-2
+/// ```
+fn read_chapters(text: &str) -> Vec<(String, String)> {
+    let (mut all, mut chapter) = (Vec::new(), String::new());
+    for line in text.lines().map(str::trim).filter(|it| !it.starts_with('#')) {
+        let line = line.strip_prefix('-').unwrap_or(line).trim();
+        if let Some(name) = line.strip_prefix("name:") {
+            chapter = plain(name);
+        } else {
+            let list = line.strip_prefix("images:").unwrap_or(line).trim().trim_start_matches('[');
+            let list = list.split(']').next().unwrap_or("").split(',').map(plain);
+            all.extend(list.filter(|it| !it.is_empty()).map(|it| (it, chapter.clone())));
+        }
+    }
+    all
+}
+
+/// A value without its quotes, or without a comment after it.
+fn plain(value: &str) -> String {
+    let value = value.trim();
+    match value.chars().next() {
+        Some('"') => {
+            let (mut text, mut rest) = (String::new(), value[1..].chars());
+            while let Some(c) = rest.next().filter(|it| *it != '"') {
+                text.push(if c == '\\' { rest.next().unwrap_or(c) } else { c });
+            }
+            text
+        }
+        Some('\'') => value[1..].replace("''", "\0").split('\'').next().unwrap_or("").replace('\0', "'"),
+        _ => value.split(" #").next().unwrap_or("").trim().to_string(),
+    }
+}
+
+/// A name as addresses have it.
+fn address(name: &str) -> String {
+    let is_plain = |it: u8| it.is_ascii_alphanumeric() || b"-_.~".contains(&it);
+    name.bytes().map(|it| if is_plain(it) { (it as char).to_string() } else { format!("%{it:02X}") }).collect()
+}
+
+fn make() -> Result<String, String> {
+    let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
+    let chapters = read_chapters(&String::from_utf8_lossy(&read("images/chapters.yml")?));
+    let mut names = Vec::new();
+    for file in fs::read_dir("images").map_err(|error| format!("images: {error}"))? {
+        let file = file.map_err(|error| format!("images: {error}"))?.file_name().to_string_lossy().into_owned();
+        match file.strip_suffix(".png") {
+            Some(name) => names.push(name.to_string()),
+            None if file == "chapters.yml" => {}
+            None => return Err(format!("images/{file}: a picture has to be a PNG, with .png at the end")),
+        }
+    }
+    if let Some((name, chapter)) = chapters.iter().find(|it| !names.contains(&it.0)) {
+        return Err(format!("images/chapters.yml: {chapter} has {name}, but there is no images/{name}.png"));
+    }
+    names.sort();
+    // Those without a chapter come last.
+    names.sort_by_key(|name| chapters.iter().position(|it| it.0 == *name).unwrap_or(chapters.len()));
+
+    let (mut zip, mut list) = (Zip::default(), Vec::new());
+    for name in &names {
+        let bytes = read(&format!("images/{name}.png"))?;
+        let picture = png::read(&bytes).ok_or_else(|| format!("images/{name}.png: this is no PNG, or it's damaged"))?;
+        let chapter = chapters.iter().find(|it| it.0 == *name).map_or("", |it| it.1.as_str());
+        let (name, chapter) = (address(name), chapter.replace('\\', "\\\\").replace('"', "\\\""));
+        zip.add(&format!("{name}.jpg"), &jpeg::write(&picture.cropped(WIDTH, HEIGHT)));
+        list.push(format!("{{\"file\": \"{name}.png\", \"chapter\": \"{chapter}\", \"hash\": \"{}\"}}", sha256::of(&bytes)));
+    }
+    zip.add("list.json", format!("{{\"images\": [{}]}}", list.join(", ")).as_bytes());
+    let zip = zip.finish();
+    let is_new = !fs::read("previews.zip").is_ok_and(|it| it == zip);
+    if is_new {
+        fs::write("previews.zip", &zip).map_err(|error| format!("previews.zip: {error}"))?;
+    }
+    Ok(format!("{} pictures, {} KB, {}", names.len(), zip.len() / 1000, if is_new { "new" } else { "as before" }))
+}
+
+fn main() {
+    match make() {
+        Ok(text) => println!("previews.zip: {text}"),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reading PNG files.
+
+use crate::inflate::unpack;
+use crate::picture::Picture;
+use crate::zip::crc32;
+use std::simd::prelude::*;
+
+/// Where each pass of an interlaced picture starts, and its steps: x, y, across, down.
+const PASSES: [(usize, usize, usize, usize); 7] =
+    [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+
+fn number(bytes: &[u8]) -> Option<usize> {
+    bytes.get(..4)?.iter().try_fold(0usize, |all, it| Some(all << 8 | *it as usize))
+}
+
+/// `None` if it's something else, or damaged. What is see-through gets black behind it.
+pub fn read(bytes: &[u8]) -> Option<Picture> {
+    let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let (mut header, mut colors, mut packed) = (&[][..], &[][..], Vec::new());
+    loop {
+        let size = number(rest)?;
+        let (part, sum) = (rest.get(4..8 + size)?, number(&rest[8 + size..])?);
+        if crc32(part) as usize != sum {
+            return None;
+        }
+        rest = &rest[12 + size..];
+        match (&part[..4], &part[4..]) {
+            (b"IHDR", it) => header = it,
+            (b"PLTE", it) => colors = it,
+            (b"IDAT", it) => packed.extend_from_slice(it),
+            (b"IEND", _) => break,
+            _ => {}
+        }
+    }
+    let (width, height) = (number(header)?, number(header.get(4..)?)?);
+    let &[depth, kind, _, _, laced] = header.get(8..)? else { return None };
+    let (depth, has_alpha) = (depth as usize, kind == 4 || kind == 6);
+    let channels = match (kind, depth) {
+        (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
+        (2, 8 | 16) => 3,
+        (4, 8 | 16) => 2,
+        (6, 8 | 16) => 4,
+        _ => return None,
+    };
+    // Two bytes say how it's packed, and the last four are one more sum.
+    let raw = unpack(packed.get(2..)?)?;
+    let (bits, most) = (channels * depth, (1 << depth) - 1);
+
+    let mut pixels = vec![f32x4::splat(0.0); width.checked_mul(height)?];
+    let mut at = 0;
+    for (left, top, across, down) in if laced == 1 { &PASSES[..] } else { &[(0, 0, 1, 1)] } {
+        let columns = width.saturating_sub(*left).div_ceil(*across);
+        let mut above = vec![0u8; (columns * bits).div_ceil(8)];
+        for y in (*top..height).step_by(*down).filter(|_| columns > 0) {
+            let mut line = raw.get(at + 1..at + 1 + above.len())?.to_vec();
+            undo_filter(raw[at], &mut line, &above, bits.div_ceil(8))?;
+            for column in 0..columns {
+                let sample = |channel: usize| -> usize {
+                    let i = column * channels + channel;
+                    match depth {
+                        16 => (line[2 * i] as usize) << 8 | line[2 * i + 1] as usize,
+                        8 => line[i] as usize,
+                        _ => line[i * depth / 8] as usize >> (8 - depth - i * depth % 8) & most,
+                    }
+                };
+                let level = |channel: usize| sample(channel) as f32 / most as f32;
+                let color = match kind {
+                    0 | 4 => f32x4::splat(level(0) * 255.0),
+                    3 => {
+                        let color = colors.get(3 * sample(0)..)?.get(..3)?;
+                        f32x4::from_array([color[0] as f32, color[1] as f32, color[2] as f32, 0.0])
+                    }
+                    _ => f32x4::from_array([level(0), level(1), level(2), 0.0]) * f32x4::splat(255.0),
+                };
+                let alpha = if has_alpha { level(channels - 1) } else { 1.0 };
+                pixels[y * width + left + column * across] = color * f32x4::splat(alpha);
+            }
+            at += 1 + line.len();
+            above = line;
+        }
+    }
+    (!pixels.is_empty()).then_some(Picture { width, height, pixels })
+}
+
+/// Each byte is the difference to a guess, made of the bytes to the left, above, and above that one. `step` is how far it
+/// is to the left.
+fn undo_filter(filter: u8, line: &mut [u8], above: &[u8], step: usize) -> Option<()> {
+    for i in 0..line.len() {
+        let (left, corner) = if i >= step { (line[i - step], above[i - step]) } else { (0, 0) };
+        let guess = match filter {
+            0 => 0,
+            1 => left,
+            2 => above[i],
+            3 => ((left as u32 + above[i] as u32) / 2) as u8,
+            4 => {
+                let (a, b, c) = (left as i32, above[i] as i32, corner as i32);
+                let (from_a, from_b, from_c) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs());
+                if from_a <= from_b && from_a <= from_c { left } else if from_b <= from_c { above[i] } else { corner }
+            }
+            _ => return None,
+        };
+        line[i] = line[i].wrapping_add(guess);
+    }
+    Some(())
+}

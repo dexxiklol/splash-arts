@@ -1,0 +1,36 @@
+# Makes previews.zip anew when there are other pictures or chapters.
+name: Previews
+
+on:
+  push:
+    branches: [main]
+    paths: ["images/**", "packer/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: previews
+
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Make it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu lets nobody make a sandbox without this.
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          packer/run.sh
+      - name: Save it if it is another one
+        run: |
+          git add previews.zip
+          git diff --cached --quiet && exit 0
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          git commit --message arts
+          git pull --rebase
+          git push
