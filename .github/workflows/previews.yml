@@ -1,4 +1,4 @@
-# Makes previews.zip anew when there are other pictures or chapters.
+# Makes previews.zip and the file in the release anew when there are other pictures or chapters.
 name: Previews
 
 on:
@@ -18,14 +18,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Make it
+      - name: Make them
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
           # Ubuntu lets nobody make a sandbox without this.
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
-          packer/run.sh
-      - name: Save it if it is another one
+          packer/run.sh splash-arts.zip
+      - name: Save previews.zip if it is another one
         run: |
           git add previews.zip
           git diff --cached --quiet && exit 0
@@ -34,3 +34,7 @@ jobs:
           git commit --message arts
           git pull --rebase
           git push
+      - name: Put all the pictures into the release
+        run: gh release upload release splash-arts.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Makes previews.zip anew. The first time, it gets Rattle for that and builds the packer: 40 MB to download, and 150 MB on
-# the disk, all in .rattle. It needs Linux on a processor with AVX2, and bubblewrap, curl, git, tar and zstd.
+# Makes previews.zip anew, and with `packer/run.sh splash-arts.zip` also a file with all the pictures themselves.
+# The first time, it gets Rattle for that and builds the packer: 40 MB to download, and 150 MB on the disk, all in .rattle.
+# It needs Linux on a processor with AVX2, and bubblewrap, curl, git, tar and zstd.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 commit=3237c1496bb7566637d2bacf51c67d8c984d4e56
@@ -39,4 +40,4 @@ if [ ! -x $kit/packer ] || [ -n "$(find packer -newer $kit/packer -print -quit)"
         /rattle/rattle build --unproved -O3 --threads "$(nproc)" --crate-name packer --output /rattle/packer \
         --library-crates core,os,access,heap,global,alloc,std "${crates[@]}" packer=/packer/main.rt,core,std
 fi
-$kit/packer
+$kit/packer "$@"

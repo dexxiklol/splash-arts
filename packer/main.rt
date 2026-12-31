@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Makes previews.zip: a small copy of each picture in images/, and list.json with their chapters, the newest first. With
-//! it, one small download is enough to show them all.
+//! it, one small download is enough to show them all. With the name of a file, the pictures themselves go into that too.
 
 #![dialect(Rust)]
 
@@ -65,7 +65,18 @@ fn address(name: &str) -> String {
     name.bytes().map(|it| if is_plain(it) { (it as char).to_string() } else { format!("%{it:02X}") }).collect()
 }
 
-fn make() -> Result<String, String> {
+/// Writes a file if it is another one than before.
+fn write(path: &str, zip: Zip) -> Result<(), String> {
+    let bytes = zip.finish();
+    let is_new = !fs::read(path).is_ok_and(|it| it == bytes);
+    if is_new {
+        fs::write(path, &bytes).map_err(|error| format!("{path}: {error}"))?;
+    }
+    println!("{path}: {} KB, {}", bytes.len() / 1000, if is_new { "new" } else { "as before" });
+    Ok(())
+}
+
+fn make(package: Option<String>) -> Result<(), String> {
     let read = |path: &str| fs::read(path).map_err(|error| format!("{path}: {error}"));
     let chapters = read_chapters(&String::from_utf8_lossy(&read("images/chapters.yml")?));
     let mut names = Vec::new();
@@ -84,30 +95,27 @@ fn make() -> Result<String, String> {
     // Those without a chapter come last.
     names.sort_by_key(|name| chapters.iter().position(|it| it.0 == *name).unwrap_or(chapters.len()));
 
-    let (mut zip, mut list) = (Zip::default(), Vec::new());
+    let (mut previews, mut pictures, mut list) = (Zip::default(), Zip::default(), Vec::new());
     for name in &names {
         let bytes = read(&format!("images/{name}.png"))?;
         let picture = png::read(&bytes).ok_or_else(|| format!("images/{name}.png: this is no PNG, or it's damaged"))?;
+        if package.is_some() {
+            pictures.add(&format!("splash-arts/{name}.png"), &bytes);
+        }
         let chapter = chapters.iter().find(|it| it.0 == *name).map_or("", |it| it.1.as_str());
         let (name, chapter) = (address(name), chapter.replace('\\', "\\\\").replace('"', "\\\""));
-        zip.add(&format!("{name}.jpg"), &jpeg::write(&picture.cropped(WIDTH, HEIGHT)));
+        previews.add(&format!("{name}.jpg"), &jpeg::write(&picture.cropped(WIDTH, HEIGHT)));
         list.push(format!("{{\"file\": \"{name}.png\", \"chapter\": \"{chapter}\", \"hash\": \"{}\"}}", sha256::of(&bytes)));
     }
-    zip.add("list.json", format!("{{\"images\": [{}]}}", list.join(", ")).as_bytes());
-    let zip = zip.finish();
-    let is_new = !fs::read("previews.zip").is_ok_and(|it| it == zip);
-    if is_new {
-        fs::write("previews.zip", &zip).map_err(|error| format!("previews.zip: {error}"))?;
-    }
-    Ok(format!("{} pictures, {} KB, {}", names.len(), zip.len() / 1000, if is_new { "new" } else { "as before" }))
+    previews.add("list.json", format!("{{\"images\": [{}]}}", list.join(", ")).as_bytes());
+    println!("{} pictures", names.len());
+    write("previews.zip", previews)?;
+    package.map_or(Ok(()), |it| write(&it, pictures))
 }
 
 fn main() {
-    match make() {
-        Ok(text) => println!("previews.zip: {text}"),
-        Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
+    if let Err(error) = make(std::env::args().nth(1)) {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
 }

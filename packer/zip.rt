@@ -12,8 +12,10 @@ pub struct Zip {
 impl Zip {
     pub fn add(&mut self, name: &str, bytes: &[u8]) {
         let (start, size) = (self.files.len() as u32, (bytes.len() as u32).to_le_bytes());
+        // Says that the name is UTF-8.
+        let mark = if name.is_ascii() { 0 } else { 8 };
         // It's always from the first day that there is, 1 January 1980. So the same pictures make the same file.
-        let mut about = [[20, 0], [0, 0], [0, 0], [0, 0], [0x21, 0]].concat();
+        let mut about = [[20, 0], [0, mark], [0, 0], [0, 0], [0x21, 0]].concat();
         for part in [crc32(bytes).to_le_bytes(), size, size, [name.len() as u8, (name.len() >> 8) as u8, 0, 0]] {
             about.extend_from_slice(&part);
         }
