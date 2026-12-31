@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Makes previews.zip: a small copy of each picture in images/, and list.json with their chapters, the newest first. With
-//! it, one small download is enough to show them all. With the name of a file, the pictures themselves go into that too.
+//! it, one small download is enough to show them all. With the name of a file, the small copies alone go into that too.
 
 #![dialect(Rust)]
 
@@ -99,12 +99,13 @@ fn make(package: Option<String>) -> Result<(), String> {
     for name in &names {
         let bytes = read(&format!("images/{name}.png"))?;
         let picture = png::read(&bytes).ok_or_else(|| format!("images/{name}.png: this is no PNG, or it's damaged"))?;
+        let small = jpeg::write(&picture.cropped(WIDTH, HEIGHT));
         if package.is_some() {
-            pictures.add(&format!("splash-arts/{name}.png"), &bytes);
+            pictures.add(&format!("splash-arts/{name}.jpg"), &small);
         }
         let chapter = chapters.iter().find(|it| it.0 == *name).map_or("", |it| it.1.as_str());
         let (name, chapter) = (address(name), chapter.replace('\\', "\\\\").replace('"', "\\\""));
-        previews.add(&format!("{name}.jpg"), &jpeg::write(&picture.cropped(WIDTH, HEIGHT)));
+        previews.add(&format!("{name}.jpg"), &small);
         list.push(format!("{{\"file\": \"{name}.png\", \"chapter\": \"{chapter}\", \"hash\": \"{}\"}}", sha256::of(&bytes)));
     }
     previews.add("list.json", format!("{{\"images\": [{}]}}", list.join(", ")).as_bytes());

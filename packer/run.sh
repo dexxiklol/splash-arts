@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Makes previews.zip anew, and with `packer/run.sh splash-arts.zip` also a file with all the pictures themselves.
+# Makes previews.zip anew, and with `packer/run.sh splash-arts.zip` also a file with only the small copies.
 # The first time, it gets Rattle for that and builds the packer: 40 MB to download, and 150 MB on the disk, all in .rattle.
 # It needs Linux on a processor with AVX2, and bubblewrap, curl, git, tar and zstd.
 set -euo pipefail
