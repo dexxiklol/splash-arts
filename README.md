@@ -14,5 +14,8 @@ Within a minute, GitHub makes both files anew: the one above, and [`previews.zip
 picture, so showing them all takes a download of 2 MB instead of 36 MB. The program that does it is in [`packer`](packer)
 and written in [Rattle](https://github.com/anthropics/rattle). On your own computer, `packer/run.sh` runs it.
 
+**The Rattle compiler** is here too, as a [package](https://github.com/dexxiklol/splash-arts/pkgs/container/rattle).
+[`rattle`](rattle) says how to use it.
+
 The pictures belong to Behaviour Interactive and the owners of the licensed characters. This is a fan project and not
 official.
